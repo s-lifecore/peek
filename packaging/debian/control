@@ -4,6 +4,6 @@ Section: utils
 Priority: optional
 Architecture: all
 Maintainer: peek maintainers <s-lifecore@users.noreply.github.com>
-Depends: python3 (>= 3.8), python3-venv, python3-pip
+Depends: python3 (>= 3.10), python3-venv, python3-pip
 Description: terminal file viewer with browser and TUI modes
  View local and remote files in a browser or directly in the terminal.

@@ -44,7 +44,7 @@ peek -s                 # 設定画面を開く
 GitHub Releases から `.deb` を取得して、APT でインストールできます。
 
 ```bash
-VERSION=1.21.1
+VERSION=1.21.2
 wget "https://github.com/s-lifecore/peek/releases/download/v${VERSION}/peek_${VERSION}_all.deb"
 sudo apt install "./peek_${VERSION}_all.deb"
 ```
@@ -314,7 +314,7 @@ WSLg は不要です。
 
 ## 依存関係
 
-- Python 3.8+
+- Python 3.10+
 - [Flask](https://flask.palletsprojects.com/) — ローカル HTTP サーバー
 - [markdown2](https://github.com/trentm/python-markdown2) — Markdown レンダリング
 - [nh3](https://github.com/messense/nh3) — Rust 製 HTML サニタイザー（XSS 防止）

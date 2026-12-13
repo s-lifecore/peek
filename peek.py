@@ -36,7 +36,7 @@ CODE_EXT = {
 SUPPORTED_EXT = {'.md', '.markdown', '.txt', '.pdf',
                  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg',
                  '.csv', '.tsv'} | CODE_EXT
-VERSION = "1.21.1"
+VERSION = "1.21.2"
 MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
 
 CONFIG_FILE = Path.home() / ".config" / "peek" / "settings.json"
@@ -332,19 +332,6 @@ def _default_save_display(platform, win_downloads, filename):
     return str(downloads)
 
 
-# Compiled once at import time for performance
-_RE_DANGEROUS_TAG = re.compile(
-    r'<\s*(?:script|style|iframe|object|embed|form|base|link|meta)'
-    r'(?:\s[^>]*)?>.*?</\s*(?:script|style|iframe|object|embed|form|base|link|meta)\s*>'
-    r'|<\s*(?:script|style|iframe|object|embed|form|base|link|meta)(?:\s[^>]*)?/?>',
-    re.DOTALL | re.IGNORECASE,
-)
-_RE_EVENT_HANDLER = re.compile(r'\s+on\w+\s*=\s*(?:"[^"]*"|\'[^\']*\'|[^\s>]+)', re.IGNORECASE)
-_RE_BAD_URL = re.compile(
-    r'((?:href|src|action|formaction)\s*=\s*["\'])(?:javascript|vbscript|data\b)[^"\']*(["\'])',
-    re.IGNORECASE,
-)
-
 # Allowed tags and attributes for nh3-based sanitization
 _NH3_TAGS = {
     "a", "abbr", "b", "blockquote", "br", "code", "del", "em",
@@ -369,23 +356,14 @@ _NH3_ATTRS = {
 
 
 def _sanitize_html(html):
-    """Strip dangerous tags/attrs from rendered Markdown HTML.
-
-    Uses nh3 (Rust-backed ammonia) when available; falls back to regex.
-    """
-    try:
-        import nh3
-        return nh3.clean(
-            html,
-            tags=_NH3_TAGS,
-            attributes=_NH3_ATTRS,
-            url_schemes={"http", "https", "mailto"},
-        )
-    except ImportError:
-        html = _RE_DANGEROUS_TAG.sub('', html)
-        html = _RE_EVENT_HANDLER.sub('', html)
-        html = _RE_BAD_URL.sub(r'\1#\2', html)
-        return html
+    """Strip dangerous tags and attributes from rendered Markdown HTML."""
+    import nh3
+    return nh3.clean(
+        html,
+        tags=_NH3_TAGS,
+        attributes=_NH3_ATTRS,
+        url_schemes={"http", "https", "mailto"},
+    )
 
 
 def _make_restricted_fetcher(allowed_dir):
