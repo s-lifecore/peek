@@ -1,0 +1,2 @@
+#!/bin/sh
+exec /opt/peek/venv/bin/python /opt/peek/peek.py "$@"

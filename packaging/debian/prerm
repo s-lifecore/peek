@@ -1,0 +1,9 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = remove ] || [ "$1" = deconfigure ]; then
+    rm -rf /opt/peek/venv
+fi
+
+#DEBHELPER#
+exit 0

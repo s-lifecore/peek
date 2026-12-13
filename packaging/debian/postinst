@@ -1,0 +1,10 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = configure ]; then
+    python3 -m venv --system-site-packages /opt/peek/venv
+    /opt/peek/venv/bin/pip install --disable-pip-version-check -r /opt/peek/requirements.txt
+fi
+
+#DEBHELPER#
+exit 0

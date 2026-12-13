@@ -39,6 +39,20 @@ peek -s                 # 設定画面を開く
 
 ## インストール
 
+### APT（Debian / Ubuntu / WSL）
+
+GitHub Releases から `.deb` を取得して、APT でインストールできます。
+
+```bash
+VERSION=1.21.1
+wget "https://github.com/s-lifecore/peek/releases/download/v${VERSION}/peek_${VERSION}_all.deb"
+sudo apt install "./peek_${VERSION}_all.deb"
+```
+
+APT が Python 仮想環境を作成し、必要な Python パッケージもセットアップします。更新時は新しい `.deb` を取得して同じ `apt install ./peek_..._all.deb` を実行してください。削除は `sudo apt remove peek` です。
+
+リポジトリをクローンして開発版を使う場合は、以下のセットアップ手順を利用してください。
+
 ### 1. リポジトリをクローン
 
 ```bash

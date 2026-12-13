@@ -1,0 +1,5 @@
+#!/bin/sh
+if [ "$1" = -v ] || [ "$1" = --version ]; then
+    exec /opt/peek/venv/bin/python /opt/peek/peek.py --version
+fi
+exec /opt/peek/venv/bin/python /opt/peek/peek.py --peak
