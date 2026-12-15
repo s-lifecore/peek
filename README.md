@@ -45,7 +45,7 @@ peek -s                 # 設定画面を開く
 GitHub Releases から `.deb` を取得して、APT でインストールできます。
 
 ```bash
-VERSION=1.21.2
+VERSION=1.21.3
 wget "https://github.com/s-lifecore/peek/releases/download/v${VERSION}/peek_${VERSION}_all.deb"
 sudo apt install "./peek_${VERSION}_all.deb"
 ```
