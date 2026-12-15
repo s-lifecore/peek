@@ -616,7 +616,7 @@
     {% if file_type == 'markdown' %}
       <span class="badge badge-md">MD</span>
     {% elif file_type == 'text' %}
-      <span class="badge badge-txt">TXT</span>
+      <span class="badge badge-txt">{{ filename.rsplit('.', 1)[-1].upper() if '.' in filename else 'TEXT' }}</span>
     {% elif file_type == 'pdf' %}
       <span class="badge badge-pdf">PDF</span>
     {% elif file_type == 'image' %}

@@ -123,6 +123,7 @@ SUPPORTED FILE TYPES:
   .csv / .tsv           Tabular data rendered as sortable table
   .py / .js / .html / . Code files with syntax highlighting (40+ languages)
   .diff / .patch        Diff files with syntax highlighting
+  Other / no extension  Displayed as plain text (UTF-8; obvious binary files are rejected)
 
 EXAMPLES:
   peek README.md                      # browser (default, platform auto-detected)
@@ -177,6 +178,7 @@ HELP_JA = """peek {version} - WSL / Linux / macOS ターミナル用 GUI ファ�
   .csv / .tsv            ブラウザ: ソート対応テーブル表示 / TUI: テキスト表形式
   .py / .js / .html /... シンタックスハイライト付きコード表示（40以上の言語対応）
   .diff / .patch         差分ファイルのシンタックスハイライト表示
+  その他 / 拡張子なし   プレーンテキスト表示（UTF-8。明らかなバイナリは対象外）
 
 使用例:
   peek README.md                      # ブラウザで開く（デフォルト・OS 自動検出）
@@ -603,7 +605,13 @@ def create_app(target_file, access_token, platform="windows", edit_mode=False):
             return render_template("view.html", file_type="code",
                                    content=highlighted, **common)
         else:
-            abort(415)
+            # Unknown extensions (including extensionless config files) are
+            # useful as plain text. Reject obvious binary data instead.
+            raw = path.read_bytes()
+            if b"\0" in raw:
+                abort(415)
+            content = raw.decode("utf-8", errors="replace")
+            return render_template("view.html", file_type="text", content=content, **common)
 
     @app.route("/content")
     def get_content():
@@ -611,7 +619,10 @@ def create_app(target_file, access_token, platform="windows", edit_mode=False):
         _check_size(path)
         if path.suffix.lower() == ".pdf":
             abort(415)
-        return jsonify({"content": path.read_text(encoding="utf-8")})
+        raw = path.read_bytes()
+        if b"\0" in raw:
+            abort(415)
+        return jsonify({"content": raw.decode("utf-8", errors="replace")})
 
     @app.route("/save", methods=["POST"])
     def save_content():
@@ -629,8 +640,6 @@ def create_app(target_file, access_token, platform="windows", edit_mode=False):
     @app.route("/raw")
     def serve_raw():
         path = Path(target_file)
-        if path.suffix.lower() not in SUPPORTED_EXT:
-            abort(415)
         _check_size(path)
         return send_file(target_file)
 
@@ -638,8 +647,6 @@ def create_app(target_file, access_token, platform="windows", edit_mode=False):
     def serve_source():
         """Return raw file bytes for browser-side File System Access API."""
         path = Path(target_file)
-        if path.suffix.lower() not in SUPPORTED_EXT:
-            abort(415)
         _check_size(path)
         return send_file(target_file, as_attachment=False)
 
@@ -683,9 +690,8 @@ def create_app(target_file, access_token, platform="windows", edit_mode=False):
         return jsonify({"success": True, "filename": output_pdf.name,
                         "path": dest, "platform": platform})
 
-    # Allow saving any text-based type; exclude binary and directly-executable scripts
+    # Exclude known binary and directly-executable formats; allow arbitrary text names.
     _SHELL_EXT = {'.sh', '.bash', '.zsh', '.fish'}
-    _SAVEABLE_EXT = SUPPORTED_EXT - IMAGE_EXT - {'.pdf'} - _SHELL_EXT
 
     @app.route("/save-as", methods=["POST"])
     def save_as():
@@ -698,10 +704,10 @@ def create_app(target_file, access_token, platform="windows", edit_mode=False):
 
         dest = Path(_normalize_path(dest_str)).expanduser().resolve()
 
-        # Allow only supported text extensions to prevent writing to arbitrary files
-        if dest.suffix.lower() not in (_SAVEABLE_EXT | {'.pdf'}):
+        # Text files may use extensionless or application-specific names.
+        if dest.suffix.lower() in (IMAGE_EXT | {'.pdf'} | _SHELL_EXT):
             return jsonify({"success": False,
-                            "error": f"保存できる拡張子: {', '.join(sorted(_SAVEABLE_EXT | {'.pdf'}))}"}), 400
+                            "error": "画像・PDF・シェルスクリプト形式には保存できません"}), 400
 
         # Refuse to overwrite an existing symlink (prevents symlink-based file replacement)
         if dest.is_symlink():
@@ -803,6 +809,13 @@ def _run_tui(target_file, edit_mode=False):
                                         line_numbers=True, background_color='default')
         except Exception:
             pass
+    else:
+        # Treat extensionless and otherwise unknown files as UTF-8 text.
+        raw = path.read_bytes()
+        if b'\0' in raw:
+            print(f"peek: バイナリファイルは TUI のテキスト表示に対応していません: {path.name}")
+            sys.exit(1)
+        content = raw.decode('utf-8', errors='replace')
 
     # Load user settings
     settings = _load_settings()
@@ -2457,11 +2470,6 @@ def main():
 
     target_file = os.path.abspath(file_path)
     ext = Path(target_file).suffix.lower()
-
-    if ext not in SUPPORTED_EXT:
-        print(f"peek: Unsupported file type '{ext}'")
-        print(f"      Supported: {', '.join(sorted(SUPPORTED_EXT))}")
-        sys.exit(1)
 
     if edit_mode and ext in IMAGE_EXT:
         print("peek: 画像ファイルは編集モードに対応していません。")
