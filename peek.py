@@ -36,7 +36,7 @@ CODE_EXT = {
 SUPPORTED_EXT = {'.md', '.markdown', '.txt', '.pdf',
                  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg',
                  '.csv', '.tsv'} | CODE_EXT
-VERSION = "1.21.3"
+VERSION = "1.21.4"
 MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
 
 CONFIG_FILE = Path.home() / ".config" / "peek" / "settings.json"
@@ -109,7 +109,7 @@ OPTIONS:
   -e, --edit            Edit mode: browser live editor (detached server) or TUI editor with -t
   -p, --print           Print to terminal with ANSI formatting (pipe-friendly)
   -s, --settings        Open TUI settings (theme, colors, keybindings) — standalone flag
-  --update              Pull latest version from git and reinstall deps
+  --update              Check for and install the latest published version
   --help-en             Show this help (English)
   --help-ja             Show help in Japanese
   --version             Show version
@@ -164,7 +164,7 @@ HELP_JA = """peek {version} - WSL / Linux / macOS ターミナル用 GUI ファ�
   -e, --edit            編集モード: ブラウザライブエディタ（バックグラウンド）/ -t と組み合わせて TUI エディタ
   -p, --print           ターミナルに ANSI フォーマット出力（パイプ対応）
   -s, --settings        TUI 設定画面を開く（テーマ・カラー・キーバインド）— 単独フラグ
-  --update              git から最新版を取得して依存関係を更新
+  --update              公開済み最新版を確認して更新
   --help-en             英語のヘルプを表示
   --help-ja             このヘルプを表示（日本語）
   --version             バージョンを表示
@@ -2214,30 +2214,172 @@ def _run_print(file_path):
             print(f"{i:4d}  {line}")
 
 
+def _latest_release():
+    """Return the latest published release as (version, tag), or None offline."""
+    import urllib.request
+
+    url = "https://api.github.com/repos/s-lifecore/peek/releases/latest"
+    req = urllib.request.Request(
+        url, headers={"Accept": "application/vnd.github+json", "User-Agent": f"peek/{VERSION}"}
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=2) as response:
+            data = json.loads(response.read().decode("utf-8"))
+        tag = data.get("tag_name", "")
+        version = tag.removeprefix("v")
+        if not re.fullmatch(r"\d+(?:\.\d+)+", version) or tag != f"v{version}":
+            return None
+        return version, tag
+    except Exception:
+        return None
+
+
+def _version_key(version):
+    return tuple(int(part) for part in version.split("."))
+
+
+def _is_apt_install(script_dir):
+    """Return whether peek is running from the Debian package location."""
+    return os.path.realpath(script_dir) == "/opt/peek"
+
+
+def _auto_update_source(script_dir, tag):
+    """Update a clean source checkout to a published tag and its dependencies."""
+    if not shutil.which("git"):
+        return False
+    repo = ["git", "-C", script_dir]
+    if subprocess.run(repo + ["rev-parse", "--is-inside-work-tree"],
+                      capture_output=True, text=True).returncode != 0:
+        return False
+    dirty = subprocess.run(repo + ["status", "--porcelain"],
+                           capture_output=True, text=True)
+    if dirty.returncode != 0 or dirty.stdout.strip():
+        print("peek: 新バージョンがありますが、ローカル変更があるため自動更新を保留しました。")
+        print("      手動更新: peek --update")
+        return False
+
+    previous = subprocess.run(repo + ["rev-parse", "HEAD"],
+                              capture_output=True, text=True).stdout.strip()
+    try:
+        fetched = subprocess.run(
+            repo + ["fetch", "--quiet", "origin", "tag", tag],
+            capture_output=True, text=True, timeout=15,
+        )
+    except subprocess.TimeoutExpired:
+        return False
+    if fetched.returncode != 0:
+        return False
+    checked_out = subprocess.run(repo + ["checkout", "--quiet", "--detach", tag],
+                                 capture_output=True, text=True)
+    if checked_out.returncode != 0:
+        return False
+
+    requirements = os.path.join(script_dir, "requirements.txt")
+    try:
+        installed = subprocess.run(
+            [sys.executable, "-m", "pip", "install", "-r", requirements, "--quiet"],
+            capture_output=True, text=True, timeout=90,
+        )
+    except subprocess.TimeoutExpired:
+        subprocess.run(repo + ["checkout", "--quiet", "--detach", previous],
+                       capture_output=True)
+        print("peek: 自動更新がタイムアウトしました。現在のバージョンを使います。")
+        return False
+    if installed.returncode != 0:
+        subprocess.run(repo + ["checkout", "--quiet", "--detach", previous],
+                       capture_output=True)
+        print("peek: 自動更新で依存関係を更新できませんでした。現在のバージョンを使います。")
+        return False
+
+    print(f"peek: {VERSION} から {tag.removeprefix('v')} に自動更新しました。")
+    return True
+
+
+def _maybe_auto_update():
+    """Check once per day; update clean source installs and notify package installs."""
+    cache_path = CONFIG_FILE.parent / "update-check.json"
+    now = int(time.time())
+    latest = None
+    attempted_tag = None
+    try:
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        if not isinstance(cached, dict):
+            raise ValueError("invalid update cache")
+        cached_version = cached.get("version", "")
+        cached_tag = cached.get("tag", "")
+        attempted_tag = cached.get("attempted_tag")
+        if (isinstance(cached_version, str) and isinstance(cached_tag, str)
+                and now - int(cached.get("checked_at", 0)) < 86400
+                and re.fullmatch(r"\d+(?:\.\d+)+", cached_version)
+                and cached_tag == f"v{cached_version}"):
+            latest = (cached_version, cached_tag)
+    except (OSError, ValueError, TypeError):
+        pass
+
+    if not latest:
+        latest = _latest_release()
+        if not latest:
+            return
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            cache_path.write_text(json.dumps({
+                "checked_at": now, "version": latest[0], "tag": latest[1],
+            }), encoding="utf-8")
+        except OSError:
+            pass
+
+    latest_version, latest_tag = latest
+    if not latest_version or _version_key(latest_version) <= _version_key(VERSION):
+        return
+
+    script_dir = os.path.dirname(os.path.abspath(__file__))
+    if attempted_tag != latest_tag:
+        try:
+            cache_path.write_text(json.dumps({
+                "checked_at": now, "version": latest_version,
+                "tag": latest_tag, "attempted_tag": latest_tag,
+            }), encoding="utf-8")
+        except OSError:
+            pass
+        if _auto_update_source(script_dir, latest_tag):
+            # The current process already loaded the previous code; the next launch
+            # will use the new version. Continue opening the requested file now.
+            return
+
+    if _is_apt_install(script_dir):
+        print(f"peek: バージョン {latest_version} が公開されています。")
+        package = f"/tmp/peek_{latest_version}_all.deb"
+        url = f"https://github.com/s-lifecore/peek/releases/download/{latest_tag}/peek_{latest_version}_all.deb"
+        print(f'      更新: wget -O "{package}" "{url}" && sudo apt install "{package}"')
+
+
 def _do_update():
     script_dir = os.path.dirname(os.path.abspath(__file__))
-    venv_pip = str(Path.home() / ".local" / "share" / "peek-venv" / "bin" / "pip")
-    req_file = os.path.join(script_dir, "requirements.txt")
-
-    print("peek: Pulling latest changes...")
-    result = subprocess.run(["git", "-C", script_dir, "pull"])
-    if result.returncode != 0:
-        print("peek: git pull failed. Check your network or remote settings.")
+    latest = _latest_release()
+    if not latest:
+        print("peek: 最新バージョンを確認できませんでした。ネットワークを確認してください。")
+        sys.exit(1)
+    latest_version, latest_tag = latest
+    if _version_key(latest_version) <= _version_key(VERSION):
+        print(f"peek: 最新版です（{VERSION}）。")
+        return
+    if _is_apt_install(script_dir):
+        package = f"/tmp/peek_{latest_version}_all.deb"
+        url = f"https://github.com/s-lifecore/peek/releases/download/{latest_tag}/peek_{latest_version}_all.deb"
+        print(f"peek: バージョン {latest_version} が公開されています。")
+        print("peek: APT 版は次のコマンドで更新してください:")
+        print(f'      wget -O "{package}" "{url}" && sudo apt install "{package}"')
+        return
+    if not _auto_update_source(script_dir, latest_tag):
+        print("peek: ソースを更新できませんでした。ローカル変更とネットワークを確認してください。")
         sys.exit(1)
 
-    if os.path.isfile(venv_pip) and os.path.isfile(req_file):
-        print("peek: Updating dependencies...")
-        subprocess.run([venv_pip, "install", "-r", req_file, "--quiet"])
-
-    # Install 'peak' script unless another command already owns it
+    # Keep the existing optional 'peak' launcher pointed at this installation.
     install_dir = Path.home() / ".local" / "bin"
     venv_python = str(Path.home() / ".local" / "share" / "peek-venv" / "bin" / "python")
     peak_bin = install_dir / "peak"
     existing = subprocess.run(["which", "peak"], capture_output=True, text=True).stdout.strip()
-    if existing and existing != str(peak_bin):
-        print(f"peek: 'peak' コマンドが既に存在するためスキップ: {existing}")
-    else:
-        peak_bin.unlink(missing_ok=True)
+    if not existing or existing == str(peak_bin):
         peak_bin.write_text(
             f'#!/bin/bash\n'
             f'if [[ "$1" == "-v" || "$1" == "--version" ]]; then\n'
@@ -2247,6 +2389,8 @@ def _do_update():
         )
         peak_bin.chmod(0o755)
         print("peek: 'peak' コマンドをインストールしました。")
+    else:
+        print(f"peek: 'peak' コマンドは既に存在するため変更しません: {existing}")
 
     print("peek: Done! Run 'peek --version' to verify.")
 
@@ -2415,6 +2559,9 @@ def main():
             print("peek: ファイルが指定されていません。")
             print("      使い方: peek [オプション] <ファイル>")
             sys.exit(1)
+
+    # Check for published updates before opening a file. This is cached for a day.
+    _maybe_auto_update()
 
     # Resolve URL args to temp files
     resolved_args = []
