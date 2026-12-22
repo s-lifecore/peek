@@ -15,6 +15,7 @@ import difflib
 import tempfile
 import atexit
 from pathlib import Path
+from urllib.parse import quote
 
 IMAGE_EXT = {'.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg'}
 CODE_EXT = {
@@ -33,10 +34,15 @@ CODE_EXT = {
     '.diff', '.patch',
     '.ini', '.cfg', '.conf',
 }
+HTML_EXT = {'.html', '.htm'}
+# Sandboxed previews have an opaque origin, so ES modules and web fonts need CORS.
+# Keep this to asset types only: page scripts could read anything listed here.
+PREVIEW_CORS_EXT = {'.js', '.mjs', '.css', '.woff', '.woff2', '.ttf', '.otf'}
+PREVIEW_SANDBOX = "allow-scripts allow-forms allow-modals"
 SUPPORTED_EXT = {'.md', '.markdown', '.txt', '.pdf',
                  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg',
                  '.csv', '.tsv'} | CODE_EXT
-VERSION = "1.21.4"
+VERSION = "1.22.0"
 MAX_FILE_BYTES = 10 * 1024 * 1024  # 10 MB
 
 CONFIG_FILE = Path.home() / ".config" / "peek" / "settings.json"
@@ -121,7 +127,8 @@ SUPPORTED FILE TYPES:
   .png / .jpg / .jpeg   Images displayed in browser / TUI: chafa preview (optional)
   .gif / .webp / .svg   Images displayed in browser / TUI: chafa preview (optional)
   .csv / .tsv           Tabular data rendered as sortable table
-  .py / .js / .html / . Code files with syntax highlighting (40+ languages)
+  .html / .htm          Browser: live preview with Preview/Code toggle / TUI: highlighted source
+  .py / .js / .css / .. Code files with syntax highlighting (40+ languages)
   .diff / .patch        Diff files with syntax highlighting
   Other / no extension  Displayed as plain text (UTF-8; obvious binary files are rejected)
 
@@ -133,6 +140,8 @@ EXAMPLES:
   peek -l notes.txt                   # Linux browser
   peek -m README.md                   # macOS browser
   peek -e README.md                   # browser live editor
+  peek index.html                     # preview a web page (toggle to source in the header)
+  peek -e index.html                  # edit HTML with live preview
   peek -p README.md                   # print with ANSI formatting
   peek -p README.md | head -20        # pipe-friendly print
   peek file1.py file2.py              # diff viewer (unified diff with syntax highlighting)
@@ -176,7 +185,8 @@ HELP_JA = """peek {version} - WSL / Linux / macOS ターミナル用 GUI ファ�
   .png / .jpg / .jpeg    ブラウザで画像表示 / TUI: chafa でプレビュー（要インストール）
   .gif / .webp / .svg    ブラウザで画像表示 / TUI: chafa でプレビュー（要インストール）
   .csv / .tsv            ブラウザ: ソート対応テーブル表示 / TUI: テキスト表形式
-  .py / .js / .html /... シンタックスハイライト付きコード表示（40以上の言語対応）
+  .html / .htm           ブラウザ: プレビュー / コードの切り替え表示 / TUI: コード表示
+  .py / .js / .css / ... シンタックスハイライト付きコード表示（40以上の言語対応）
   .diff / .patch         差分ファイルのシンタックスハイライト表示
   その他 / 拡張子なし   プレーンテキスト表示（UTF-8。明らかなバイナリは対象外）
 
@@ -188,6 +198,8 @@ HELP_JA = """peek {version} - WSL / Linux / macOS ターミナル用 GUI ファ�
   peek -l notes.txt                   # Linux ブラウザ
   peek -m README.md                   # macOS ブラウザ
   peek -e README.md                   # ブラウザライブエディタ
+  peek index.html                     # Web ページをプレビュー（ヘッダーでコード表示に切り替え）
+  peek -e index.html                  # プレビューを見ながら HTML を編集
   peek -p README.md                   # ANSI フォーマット出力
   peek -p README.md | head -20        # パイプ対応出力
   peek file1.py file2.py              # 差分ビューア（ユニファイド差分・シンタックスハイライト付き）
@@ -451,7 +463,8 @@ def _pdf_via_pandoc(md_path, output_path):
     raise RuntimeError(result.stderr or "pandoc failed")
 
 
-def create_app(target_file, access_token, platform="windows", edit_mode=False):
+def create_app(target_file, access_token, platform="windows", edit_mode=False,
+               preview_assets=True):
     try:
         from flask import Flask, render_template, send_file, abort, jsonify, request
         import markdown2
@@ -480,6 +493,11 @@ def create_app(target_file, access_token, platform="windows", edit_mode=False):
     app = Flask(__name__, template_folder=template_dir)
     app.config["MAX_CONTENT_LENGTH"] = MAX_FILE_BYTES
 
+    # Page scripts can read their own URL, so previews get a separate token that
+    # only unlocks the read-only /preview/ route.
+    preview_token = secrets.token_urlsafe(32)
+    preview_draft = {"content": None}
+
     # ── Token validation ──────────────────────────────────────────────────────
 
     def _valid_token(req):
@@ -490,6 +508,8 @@ def create_app(target_file, access_token, platform="windows", edit_mode=False):
 
     @app.before_request
     def enforce_token():
+        if request.endpoint == "preview":
+            return
         if not _valid_token(request):
             abort(403)
 
@@ -504,6 +524,15 @@ def create_app(target_file, access_token, platform="windows", edit_mode=False):
         response.headers["X-Frame-Options"] = "SAMEORIGIN"
         response.headers["Cache-Control"] = "no-store"
         response.headers["Referrer-Policy"] = "no-referrer"
+        if request.endpoint == "preview":
+            # The CSP sandbox also applies if the preview URL is opened directly.
+            response.headers["Content-Security-Policy"] = (
+                f"sandbox {PREVIEW_SANDBOX}; "
+                f"default-src {request.host_url}preview/{preview_token}/ "
+                "https: data: blob: 'unsafe-inline' 'unsafe-eval'; "
+                "object-src 'none';"
+            )
+            return response
         response.headers["Content-Security-Policy"] = (
             "default-src 'self'; "
             "script-src 'self' 'unsafe-inline' "
@@ -571,7 +600,12 @@ def create_app(target_file, access_token, platform="windows", edit_mode=False):
                       theme_bg=_tc["bg"], theme_surface=_tc["surface"],
                       theme_overlay=_tc.get("overlay", "#313244"),
                       theme_text=_tc["text"], theme_muted=_tc["muted"],
-                      theme_accent=_tc["accent"])
+                      theme_accent=_tc["accent"],
+                      preview_url=None, preview_sandbox=PREVIEW_SANDBOX)
+
+        if ext in HTML_EXT:
+            preview_draft["content"] = None
+            common["preview_url"] = f"/preview/{preview_token}/{quote(path.name)}"
 
         if ext == ".pdf":
             return render_template("view.html", file_type="pdf", content="", **common)
@@ -623,6 +657,54 @@ def create_app(target_file, access_token, platform="windows", edit_mode=False):
         if b"\0" in raw:
             abort(415)
         return jsonify({"content": raw.decode("utf-8", errors="replace")})
+
+    @app.route("/preview/<token>/<path:name>")
+    def preview(token, name):
+        if not secrets.compare_digest(token.encode(), preview_token.encode()):
+            abort(403)
+        target = Path(target_file)
+        if target.suffix.lower() not in HTML_EXT:
+            abort(404)
+        if name == target.name:
+            _check_size(target)
+            draft = preview_draft["content"]
+            raw = target.read_bytes() if draft is None else draft.encode("utf-8", "replace")
+            response = app.response_class(raw)
+            # Only declare UTF-8 when it is, so <meta charset> works for other encodings.
+            try:
+                raw.decode("utf-8")
+                response.headers["Content-Type"] = "text/html; charset=utf-8"
+            except UnicodeDecodeError:
+                response.headers["Content-Type"] = "text/html"
+            return response
+        if not preview_assets:
+            abort(404)
+        base = target.parent.resolve()
+        try:
+            asset = (base / name).resolve()
+            relative = asset.relative_to(base)
+        except (OSError, RuntimeError, ValueError):
+            abort(404)
+        requested = name.replace("\\", "/").split("/")
+        if any(part.startswith(".") for part in (*requested, *relative.parts)):
+            abort(404)
+        if not asset.is_file():
+            abort(404)
+        _check_size(asset)
+        response = send_file(str(asset))
+        if asset.suffix.lower() in PREVIEW_CORS_EXT:
+            response.headers["Access-Control-Allow-Origin"] = "*"
+        return response
+
+    @app.route("/preview-draft", methods=["POST"])
+    def update_preview_draft():
+        if not edit_mode or Path(target_file).suffix.lower() not in HTML_EXT:
+            abort(403)
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not isinstance(data.get("content"), str):
+            abort(400)
+        preview_draft["content"] = data["content"]
+        return jsonify({"success": True})
 
     @app.route("/save", methods=["POST"])
     def save_content():
@@ -2564,6 +2646,7 @@ def main():
     _maybe_auto_update()
 
     # Resolve URL args to temp files
+    is_remote = any(a.startswith(('http://', 'https://')) for a in args)
     resolved_args = []
     for _a in args:
         if _a.startswith(('http://', 'https://')):
@@ -2630,7 +2713,9 @@ def main():
 
     port = find_free_port()
     access_token = secrets.token_urlsafe(32)
-    app = create_app(target_file, access_token, platform, edit_mode)
+    # A fetched page lives in the shared temp directory; don't expose its neighbours.
+    app = create_app(target_file, access_token, platform, edit_mode,
+                     preview_assets=not is_remote)
 
     mode_label = {"linux": "Linux ~/Downloads/", "mac": "macOS ~/Downloads/"}.get(platform, "Windows")
     edit_label = " [edit]" if edit_mode else ""

@@ -480,6 +480,36 @@
       overflow: visible;
     }
 
+    /* ───── HTML preview ───── */
+    .html-frame {
+      width: 100%;
+      height: 100%;
+      border: none;
+      display: block;
+      background: #fff;
+    }
+    .html-frame[hidden], .code-view[hidden] { display: none; }
+    .dragging-divider .html-frame           { pointer-events: none; }
+
+    .view-toggle {
+      display: flex;
+      border: 1px solid var(--blue);
+      border-radius: 6px;
+      overflow: hidden;
+    }
+    .view-toggle button {
+      padding: 4px 14px;
+      border: none;
+      background: transparent;
+      color: var(--blue);
+      font-size: 12px;
+      font-family: inherit;
+      font-weight: 600;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .view-toggle button[aria-pressed="true"] { background: var(--blue); color: var(--surface); }
+
     /* ───── PDF ───── */
     .pdf-frame {
       width: 100%;
@@ -630,6 +660,12 @@
     {% if edit_mode %}<span class="unsaved-dot" id="unsaved-dot"></span>{% endif %}
 
     <div class="header-right">
+      {% if preview_url and not edit_mode %}
+      <div class="view-toggle" role="group" aria-label="表示切り替え">
+        <button type="button" id="view-preview-btn" aria-pressed="true" onclick="setHtmlView('preview')">プレビュー</button>
+        <button type="button" id="view-code-btn" aria-pressed="false" onclick="setHtmlView('code')">コード</button>
+      </div>
+      {% endif %}
       <span class="save-mode-badge">
         {%- if platform == 'mac' %}Mac{%- elif platform == 'linux' %}Linux{%- else %}Windows{%- endif %}
       </span>
@@ -688,6 +724,11 @@
     <div class="preview-pane" id="preview-pane">
       <div class="markdown-body" id="preview"></div>
     </div>
+    {% elif preview_url %}
+    <div class="edit-divider" id="edit-divider"></div>
+    <div class="preview-pane" id="preview-pane">
+      <iframe class="html-frame" id="html-frame" title="プレビュー" sandbox="{{ preview_sandbox }}"></iframe>
+    </div>
     {% endif %}
   </div>
 
@@ -737,7 +778,10 @@
       </div>
 
     {% elif file_type == 'code' %}
-      <div class="code-view">{{ content | safe }}</div>
+      {% if preview_url %}
+      <iframe class="html-frame" id="html-frame" title="プレビュー" sandbox="{{ preview_sandbox }}" src="{{ preview_url }}"></iframe>
+      {% endif %}
+      <div class="code-view" id="code-view"{% if preview_url %} hidden{% endif %}>{{ content | safe }}</div>
 
     {% endif %}
 
@@ -1030,6 +1074,29 @@
       clearTimeout(previewTimer);
       previewTimer = setTimeout(updatePreview, 180);
     });
+    {% elif preview_url %}
+    const htmlFrame  = document.getElementById('html-frame');
+    const previewUrl = {{ preview_url | tojson }};
+    let previewSeq   = Promise.resolve();
+
+    // Chained so an older draft can never overwrite a newer one
+    function updatePreview() {
+      previewSeq = previewSeq.then(async () => {
+        const res = await fetch('/preview-draft', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ content: editor.value }),
+        });
+        if (res.ok) htmlFrame.src = previewUrl;
+      }).catch(() => showToast('プレビューを更新できませんでした', 'error'));
+    }
+
+    let previewTimer = null;
+    editor.addEventListener('input', () => {
+      setUnsaved(true);
+      clearTimeout(previewTimer);
+      previewTimer = setTimeout(updatePreview, 500);
+    });
     {% else %}
     function updatePreview() {}
     editor.addEventListener('input', () => setUnsaved(true));
@@ -1101,8 +1168,8 @@
       }
     });
 
-    // ── Draggable divider (markdown only) ─────────────────────────────────
-    {% if file_type == 'markdown' %}
+    // ── Draggable divider (markdown / html) ───────────────────────────────
+    {% if file_type == 'markdown' or preview_url %}
     const divider    = document.getElementById('edit-divider');
     const editorPane = document.getElementById('editor-pane');
     let dragging     = false;
@@ -1110,6 +1177,7 @@
     divider.addEventListener('mousedown', () => {
       dragging = true;
       divider.classList.add('dragging');
+      document.body.classList.add('dragging-divider');
       document.body.style.cursor      = 'col-resize';
       document.body.style.userSelect  = 'none';
     });
@@ -1123,10 +1191,23 @@
       if (!dragging) return;
       dragging = false;
       divider.classList.remove('dragging');
+      document.body.classList.remove('dragging-divider');
       document.body.style.cursor     = '';
       document.body.style.userSelect = '';
     });
     {% endif %}
+  </script>
+  {% endif %}
+
+  {% if preview_url and not edit_mode %}
+  <script>
+    function setHtmlView(view) {
+      const isPreview = view === 'preview';
+      document.getElementById('html-frame').hidden = !isPreview;
+      document.getElementById('code-view').hidden  = isPreview;
+      document.getElementById('view-preview-btn').setAttribute('aria-pressed', isPreview);
+      document.getElementById('view-code-btn').setAttribute('aria-pressed', !isPreview);
+    }
   </script>
   {% endif %}
 

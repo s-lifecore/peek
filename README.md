@@ -20,7 +20,8 @@ peek -s                 # 設定画面を開く
 - **PDF ビューア** — ブラウザのネイティブ PDF ビューア、TUI では pdftotext でテキスト抽出
 - **画像ビューア** — PNG / JPG / GIF / WEBP / SVG をブラウザで表示、TUI では chafa でプレビュー
 - **CSV / TSV ビューア** — ブラウザでソート対応テーブル表示、TUI ではテキスト表形式
-- **コードビューア** — `.py` `.js` `.html` `.css` など 40 以上の言語をシンタックスハイライト表示・編集対応
+- **HTML プレビュー** — `.html` `.htm` を実際の表示で確認、ワンクリックでコード表示に切り替え。`-e` では編集しながらプレビュー
+- **コードビューア** — `.py` `.js` `.css` など 40 以上の言語をシンタックスハイライト表示・編集対応
 - **diff ビューア** — `peek file1 file2` で差分表示、`git diff | peek` でパイプ入力にも対応
 - **テキスト表示** — 行番号付きで等幅フォント表示
 - **汎用テキスト表示** — 拡張子のない設定ファイルや未対応拡張子もプレーンテキストとして表示
@@ -46,7 +47,7 @@ peek -s                 # 設定画面を開く
 GitHub Releases から `.deb` を取得して、APT でインストールできます。
 
 ```bash
-VERSION=1.21.4
+VERSION=1.22.0
 wget "https://github.com/s-lifecore/peek/releases/download/v${VERSION}/peek_${VERSION}_all.deb"
 sudo apt install "./peek_${VERSION}_all.deb"
 ```
@@ -109,8 +110,18 @@ peek -b README.md                   # 同上（明示指定）
 peek -w README.md                   # Windows のデフォルトブラウザで開く
 peek -l notes.txt                   # Linux のデフォルトブラウザで開く
 peek -m README.md                   # macOS のデフォルトブラウザで開く
+peek index.html                     # Web ページをプレビュー（コード表示に切り替え可）
+peek -e index.html                  # 左: エディタ、右: HTML プレビュー
 peek https://example.com/file.md    # URL から直接取得して表示
 ```
+
+**HTML プレビューについて:**
+
+- 相対パスの CSS・JS・画像は、HTML と同じフォルダ以下にあるものだけ読み込みます（`.env` などの隠しファイルは対象外）。`/style.css` のようなルート相対パスには対応していません
+- ページ内の JavaScript は隔離された sandbox で動作します。`localStorage` や、ローカルの JSON などを `fetch` で読む処理は動きません
+- CDN など外部の `https` リソースは読み込まれます
+- URL から開いた HTML では、相対パスの CSS・画像などは読み込まれません
+- 編集モードでは入力が止まるとプレビューを再読み込みするため、プレビュー側のスクロール位置は先頭に戻ります
 
 ### TUI モード
 
@@ -236,7 +247,8 @@ TUI の設定画面が起動します。保存すると `~/.config/peek/settings
 | `.pdf` | ブラウザのネイティブ PDF ビューア | pdftotext でテキスト抽出（要 poppler-utils） |
 | `.png` `.jpg` `.jpeg` `.gif` `.webp` `.svg` | 画像を直接表示 | chafa でターミナルプレビュー（要 chafa） |
 | `.csv` `.tsv` | ソート可能なテーブル表示 | テキスト表形式 |
-| `.py` `.js` `.ts` `.html` `.css` `.go` `.rs` `.json` `.yaml` ... | シンタックスハイライト表示（40以上の言語） | Rich でシンタックスハイライト |
+| `.html` `.htm` | 実際の表示をプレビュー（コード表示に切り替え可） | Rich でシンタックスハイライト |
+| `.py` `.js` `.ts` `.css` `.go` `.rs` `.json` `.yaml` ... | シンタックスハイライト表示（40以上の言語） | Rich でシンタックスハイライト |
 | `.diff` `.patch` | 差分シンタックスハイライト | Rich でシンタックスハイライト |
 
 > **TUI で PDF を表示:** `sudo apt install poppler-utils`（Linux / WSL）/ `brew install poppler`（macOS）  
@@ -304,7 +316,8 @@ Git 版は公開済みタグと依存関係を取得します。ローカル変�
 3. `.md` は markdown2 でサーバーサイドレンダリング
 4. アクセストークンによるセッション認証でローカル外からのアクセスを防止
 5. nh3（Rust 製 ammonia バインディング）でサーバーサイド XSS サニタイズ、DOMPurify でクライアントサイドも二重防御
-6. CSP・Referrer-Policy・X-Frame-Options 等のセキュリティヘッダーを全レスポンスに付与
+6. `.html` のプレビューは sandbox 付き iframe に隔離し、読み取り専用の別トークンで配信
+7. CSP・Referrer-Policy・X-Frame-Options 等のセキュリティヘッダーを全レスポンスに付与
 
 **TUI モード (`-t`):**
 1. textual がターミナル上に直接レンダリング
